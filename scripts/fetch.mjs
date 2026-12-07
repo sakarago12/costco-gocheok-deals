@@ -1,6 +1,6 @@
 // 코스트코 코리아 사이트의 할인 상품('스페셜 할인' + 전체 상품 중 할인 중인 것)과 고척점 정보를 받아 data.json으로 저장합니다.
 // 실행: node scripts/fetch.mjs   (Node.js 20 이상, 의존성 없음)
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 
 const BASE = 'https://www.costco.co.kr';
 const API = `${BASE}/rest/v2/korea`;
@@ -120,13 +120,41 @@ async function fetchStore() {
   };
 }
 
-const [products, store] = await Promise.all([fetchProducts(), fetchStore()]);
+// 사이트의 '신상품' 목록. 들어온 날짜 정보가 없어서, 처음 본 날(firstSeen)을 직접 기록해 둔다.
+function toNewItem(p, firstSeen) {
+  const decals = (p.decalData || []).map(d => d.value?.url || '');
+  const price = p.price?.value ?? null;
+  if (decals.some(u => /OnlineOnly/i.test(u)) || !price || isBulkBusiness(p)) return null;
+  const img = (p.images || []).find(i => i.format === 'product') || (p.images || [])[0];
+  const top = (p.url || '').split('/').find(seg => CATS[seg]) || '';
+  return {
+    code: p.code,
+    name: p.name,
+    en: p.englishName || '',
+    price,
+    cat: CATS[top] || '기타',
+    offline: p.purchasable === false,
+    img: img ? BASE + img.url : '',
+    url: BASE + p.url,
+    firstSeen: firstSeen[p.code] || TODAY,
+  };
+}
+
+const DATA = new URL('../data.json', import.meta.url);
+const prev = await readFile(DATA, 'utf8').then(JSON.parse).catch(() => ({}));
+const firstSeen = Object.fromEntries((prev.news || []).map(n => [n.code, n.firstSeen]));
+
+const [products, newProducts, store] = await Promise.all([fetchProducts(), fetchAllPages('category=whatsnew'), fetchStore()]);
 const seen = new Set();
 const items = products.map(toItem).filter(it => it && !seen.has(it.code) && seen.add(it.code));
 items.sort((a, b) => b.off - a.off);
+const seenNew = new Set();
+const news = newProducts.map(p => toNewItem(p, firstSeen)).filter(it => it && !seenNew.has(it.code) && seenNew.add(it.code));
 
 if (items.length < 20) throw new Error(`상품이 ${items.length}개뿐이라 저장하지 않습니다 (응답 이상 의심).`);
 
-const out = { updated: new Date().toISOString(), store, total: products.length, items };
-await writeFile(new URL('../data.json', import.meta.url), JSON.stringify(out));
+// newsSince: 신상품 기록을 시작한 날. 이날 이미 있던 상품은 '새로 들어옴'으로 표시하지 않는다.
+const out = { updated: new Date().toISOString(), store, total: products.length, items, news, newsSince: prev.newsSince || TODAY };
+await writeFile(DATA, JSON.stringify(out));
 console.log(`할인 상품 ${items.length}개 저장 (온라인 구매 불가 ${items.filter(i => i.offline).length}개 포함, 온라인 전용·종료된 할인 제외)`);
+console.log(`신상품 ${news.length}개 저장 (오늘 처음 본 것 ${news.filter(n => n.firstSeen === TODAY).length}개)`);

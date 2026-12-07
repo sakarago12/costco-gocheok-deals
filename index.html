@@ -143,6 +143,7 @@
       <button class="tab" data-v="new" aria-pressed="false">이번 주 시작</button>
       <button class="tab" data-v="ending" aria-pressed="false">곧 종료 (3일 이내)</button>
       <button class="tab" data-v="soon" aria-pressed="false">시작 예정</button>
+      <button class="tab" data-v="newp" aria-pressed="false" id="newtab">🆕 신상품</button>
       <button class="tab" data-v="map" aria-pressed="false" id="maptab">📍 내 지도</button>
     </div>
   </div>
@@ -195,7 +196,9 @@ const monday = addDays(today, -((dow + 6) % 7));
 const MAP_KEY = 'gocheok-map';
 // items: 위치 메모, zones: 구역 메모, favs: ⭐ 즐겨찾기 상품, keys: ⭐ 키워드 즐겨찾기
 let mine = { items: {}, zones: [], favs: {}, keys: [] };
-let byCode = new Map();
+let byCode = new Map();     // 할인 상품
+let newByCode = new Map();  // 신상품
+const findItem = code => byCode.get(code) || newByCode.get(code);
 const natural = (a, b) => a.localeCompare(b, 'ko', { numeric: true });
 const locOf = code => (mine.items[code] && mine.items[code].loc) || '';
 function loadMine() {
@@ -225,7 +228,7 @@ function updateFavTab() {
 }
 function toggleFav(code) {
   if (isFav(code)) delete mine.favs[code];
-  else { const it = byCode.get(code); mine.favs[code] = { name: it ? it.name : code, img: it ? it.img : '', url: it ? it.url : '', t: Date.now() }; }
+  else { const it = findItem(code); mine.favs[code] = { name: it ? it.name : code, img: it ? it.img : '', url: it ? it.url : '', t: Date.now() }; }
   saveMine();
 }
 document.addEventListener('click', e => {
@@ -297,7 +300,7 @@ function knownLocs() {
 
 let editing = null;
 function openLoc(code) {
-  const it = byCode.get(code);
+  const it = findItem(code);
   editing = { code, name: (it && it.name) || (mine.items[code] && mine.items[code].name) || code };
   $('#locname').textContent = editing.name;
   $('#locinput').value = locOf(code);
@@ -329,7 +332,7 @@ function renderMap() {
   const zones = mine.zones.filter(z => !q || `${z.name} ${z.loc}`.toLowerCase().includes(q));
   const groups = {};
   for (const [code, v] of Object.entries(mine.items)) {
-    const it = byCode.get(code);
+    const it = findItem(code);
     const name = (it && it.name) || v.name;
     if (q && !`${name} ${v.loc}`.toLowerCase().includes(q)) continue;
     (groups[v.loc] = groups[v.loc] || []).push({ code, name, it });
@@ -421,12 +424,10 @@ function init() {
   $('#updated').textContent = `${u.toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' })} 기준 · 오늘 ${md(today)}`;
   renderStore(data.store);
   byCode = new Map(data.items.map(it => [it.code, it]));
-  const cats = {};
-  for (const it of data.items) cats[it.cat] = (cats[it.cat] || 0) + 1;
-  const names = Object.keys(cats).sort((a, b) => (a === '기타') - (b === '기타') || cats[b] - cats[a]);
-  $('#cat').innerHTML = `<option value="전체">전체 유형 (${data.items.length})</option>` +
-    names.map(c => `<option value="${esc(c)}">${esc(c)} (${cats[c]})</option>`).join('');
-  $('#cat').value = state.cat;
+  data.news = data.news || [];
+  newByCode = new Map(data.news.map(it => [it.code, it]));
+  const fresh = data.news.filter(isFresh).length;
+  $('#newtab').textContent = fresh ? `🆕 신상품 (새로 ${fresh})` : `🆕 신상품 (${data.news.length})`;
   updateFavTab();
   render();
 }
@@ -487,18 +488,62 @@ function card(it) {
     <div class="locrow"><button class="fav${fav ? ' on' : ''}" data-fav="${esc(it.code)}" aria-pressed="${fav}">${fav ? '★' : '☆'} 즐겨찾기</button><button class="loc${loc ? ' set' : ''}" data-code="${esc(it.code)}">📍 ${loc ? esc(loc) : '위치 메모'}</button></div></li>`;
 }
 
+// ── 🆕 신상품 ──
+// 기록을 시작한 날(newsSince) 뒤에 처음 보였고, 7일이 안 된 상품만 '새로 들어옴'
+const isFresh = it => it.firstSeen > (data.newsSince || '') && it.firstSeen >= addDays(today, -6);
+function filteredNew() {
+  const q = state.q.trim().toLowerCase();
+  return data.news.filter(it => (state.cat === '전체' || it.cat === state.cat) && (!q || `${it.name} ${it.en}`.toLowerCase().includes(q)))
+    .sort((a, b) => b.firstSeen.localeCompare(a.firstSeen) || natural(a.name, b.name));
+}
+function newCard(it) {
+  const sale = byCode.get(it.code);
+  const badges = [];
+  if (isFresh(it)) badges.push(`<span class="badge b-new">${md(it.firstSeen)} 새로 들어옴</span>`);
+  if (sale) badges.push(`<span class="badge b-end">할인 ${md(sale.start)}~${md(sale.end)}</span>`);
+  if (it.offline) badges.push('<span class="badge b-store">온라인 구매 불가</span>');
+  const loc = locOf(it.code), fav = isFav(it.code);
+  return `<li class="item"><a href="${esc(it.url)}" target="_blank" rel="noopener">
+    <img class="thumb" src="${esc(it.img)}" alt="" loading="lazy" decoding="async">
+    <div class="info">
+      <div class="name">${esc(it.name)}</div>
+      ${sale ? `<div class="price"><span class="now">${won(sale.price)}</span><span class="was">${won(sale.base)}</span></div><div class="off">-${won(sale.off)} (${sale.pct}%)</div>`
+             : `<div class="price"><span class="now">${won(it.price)}</span></div>`}
+      <div class="meta">${badges.join('')}<span>${esc(it.cat)}</span></div>
+    </div></a>
+    <div class="locrow"><button class="fav${fav ? ' on' : ''}" data-fav="${esc(it.code)}" aria-pressed="${fav}">${fav ? '★' : '☆'} 즐겨찾기</button><button class="loc${loc ? ' set' : ''}" data-code="${esc(it.code)}">📍 ${loc ? esc(loc) : '위치 메모'}</button></div></li>`;
+}
+
+// 제품 유형 드롭다운: 지금 탭의 상품으로 개수를 다시 센다
+let catSource = null;
+function fillCats(source) {
+  if (catSource === source) return;
+  catSource = source;
+  const cats = {};
+  for (const it of source) cats[it.cat] = (cats[it.cat] || 0) + 1;
+  const names = Object.keys(cats).sort((a, b) => (a === '기타') - (b === '기타') || cats[b] - cats[a]);
+  if (state.cat !== '전체' && !cats[state.cat]) state.cat = '전체';
+  $('#cat').innerHTML = `<option value="전체">전체 유형 (${source.length})</option>` +
+    names.map(c => `<option value="${esc(c)}">${esc(c)} (${cats[c]})</option>`).join('');
+  $('#cat').value = state.cat;
+}
+
 function render() {
   if (!data) return;
-  const isMap = state.tab === 'map', isFavTab = state.tab === 'fav';
+  const isMap = state.tab === 'map', isFavTab = state.tab === 'fav', isNew = state.tab === 'newp';
   for (const s of ['#filters', '#count', '#list']) $(s).hidden = isMap;
+  $('#sort').hidden = isNew;
   $('#map').hidden = !isMap;
   $('#favtop').hidden = $('#favrest').hidden = !isFavTab;
   if (isMap) { $('#more').hidden = $('#empty').hidden = true; renderMap(); return; }
   if (isFavTab) { renderFavTop(); renderFavRest(); }
-  $('#empty').textContent = isFavTab ? '즐겨찾기한 상품 중 지금 할인 중인 게 없어요.' : '조건에 맞는 상품이 없어요.';
-  const list = filtered();
-  $('#count').textContent = `${list.length.toLocaleString()}개 상품`;
-  $('#list').innerHTML = list.slice(0, state.shown).map(card).join('');
+  fillCats(isNew ? data.news : data.items);
+  $('#empty').textContent = isFavTab ? '즐겨찾기한 상품 중 지금 할인 중인 게 없어요.' : isNew ? '조건에 맞는 신상품이 없어요.' : '조건에 맞는 상품이 없어요.';
+  const list = isNew ? filteredNew() : filtered();
+  $('#count').textContent = isNew
+    ? `신상품 ${list.length.toLocaleString()}개 · 코스트코 사이트의 ‘신상품’ 목록 (새로 들어온 날은 이 페이지가 처음 확인한 날)`
+    : `${list.length.toLocaleString()}개 상품`;
+  $('#list').innerHTML = list.slice(0, state.shown).map(isNew ? newCard : card).join('');
   $('#more').hidden = list.length <= state.shown;
   $('#more').textContent = `더 보기 (${(list.length - state.shown).toLocaleString()}개 남음)`;
   $('#empty').hidden = list.length > 0;
