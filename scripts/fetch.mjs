@@ -31,6 +31,13 @@ const CATS = {
   'Gift-Set': '선물세트',
   'Gift-Set-Special': '선물세트',
   GrillsAccessories: '스포츠·캠핑',
+  // 전체 상품에서 주로 보이는 경로
+  TiresAutomotive: '타이어', Michelin: '타이어', Hankook: '타이어', 'Kumho-Tire': '타이어', Kumho: '타이어',
+  Food: '식품',
+  Batteries: '공구·자동차',
+  HouseholdCleaning: '뷰티·생활용품',
+  'BeautyPersonal-Care': '뷰티·생활용품',
+  'Pet-Supplies': '유아·완구·반려',
 };
 
 // 사업자용 대량 묶음(예: '박서 3매 X 448개', 수백만 원)은 매장 쇼핑과 무관하므로 제외
@@ -74,7 +81,19 @@ async function fetchProducts() {
     fetchAllPages('query='),
   ]);
   console.log(`스페셜 할인 ${special.length}개, 전체 상품 ${catalog.length}개 확인`);
-  return [...special, ...catalog];
+  return { products: [...special, ...catalog], catalog };
+}
+
+// 전체 상품 검색용 catalog.json. 용량을 줄이려고 배열로 저장한다:
+// [코드, 이름, 영문 이름, 가격, 카테고리, 표시(1=온라인 구매 불가, 2=온라인 전용), 이미지 경로, 상품 경로]
+function toCatalogRow(p) {
+  const price = p.price?.value ?? p.basePrice?.value ?? null;
+  if (!p.code || !p.name || !p.url) return null;
+  const decals = (p.decalData || []).map(d => d.value?.url || '');
+  const flags = (p.purchasable === false ? 1 : 0) | (decals.some(u => /OnlineOnly/i.test(u)) ? 2 : 0);
+  const img = (p.images || []).find(i => i.format === 'product') || (p.images || [])[0];
+  const top = p.url.split('/').find(seg => CATS[seg]) || '';
+  return [p.code, p.name, p.englishName || '', price, CATS[top] || '기타', flags, img ? img.url : '', p.url];
 }
 
 function toItem(p) {
@@ -144,7 +163,7 @@ const DATA = new URL('../data.json', import.meta.url);
 const prev = await readFile(DATA, 'utf8').then(JSON.parse).catch(() => ({}));
 const firstSeen = Object.fromEntries((prev.news || []).map(n => [n.code, n.firstSeen]));
 
-const [products, newProducts, store] = await Promise.all([fetchProducts(), fetchAllPages('category=whatsnew'), fetchStore()]);
+const [{ products, catalog }, newProducts, store] = await Promise.all([fetchProducts(), fetchAllPages('category=whatsnew'), fetchStore()]);
 const seen = new Set();
 const items = products.map(toItem).filter(it => it && !seen.has(it.code) && seen.add(it.code));
 items.sort((a, b) => b.off - a.off);
@@ -158,3 +177,13 @@ const out = { updated: new Date().toISOString(), store, total: products.length, 
 await writeFile(DATA, JSON.stringify(out));
 console.log(`할인 상품 ${items.length}개 저장 (온라인 구매 불가 ${items.filter(i => i.offline).length}개 포함, 온라인 전용·종료된 할인 제외)`);
 console.log(`신상품 ${news.length}개 저장 (오늘 처음 본 것 ${news.filter(n => n.firstSeen === TODAY).length}개)`);
+
+// 전체 상품 목록: 응답이 이상하게 적으면(1,000개 미만) 기존 파일을 그대로 둔다
+const seenCat = new Set();
+const rows = catalog.map(toCatalogRow).filter(r => r && !seenCat.has(r[0]) && seenCat.add(r[0]));
+if (rows.length >= 1000) {
+  await writeFile(new URL('../catalog.json', import.meta.url), JSON.stringify({ updated: out.updated, base: BASE, rows }));
+  console.log(`전체 상품 ${rows.length}개 저장`);
+} else {
+  console.log(`전체 상품이 ${rows.length}개뿐이라 catalog.json은 이전 것을 유지합니다.`);
+}

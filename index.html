@@ -106,6 +106,8 @@
   .b-end { background: var(--warn-soft); color: var(--warn); }
   .b-soon { background: var(--accent-soft); color: var(--accent); }
   .b-store { background: var(--line); color: var(--text); }
+  .b-online { background: var(--warn-soft); color: var(--warn); }
+  .allhint { display: block; width: 100%; text-align: left; font: inherit; font-size: 14px; cursor: pointer; margin: 0 0 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
   .empty { text-align: center; color: var(--sub); padding: 40px 0; }
   .more { display: block; width: 100%; margin-top: 12px; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
   footer { color: var(--sub); font-size: 12px; margin-top: 24px; }
@@ -144,12 +146,14 @@
       <button class="tab" data-v="ending" aria-pressed="false">곧 종료 (3일 이내)</button>
       <button class="tab" data-v="soon" aria-pressed="false">시작 예정</button>
       <button class="tab" data-v="newp" aria-pressed="false" id="newtab">🆕 신상품</button>
+      <button class="tab" data-v="all" aria-pressed="false" id="alltab">🔎 전체 상품</button>
       <button class="tab" data-v="map" aria-pressed="false" id="maptab">📍 내 지도</button>
     </div>
   </div>
 
   <div id="favtop" hidden></div>
   <div class="count" id="count"></div>
+  <button class="allhint" id="allhint" hidden></button>
   <ul id="list"></ul>
   <button class="more" id="more" hidden>더 보기</button>
   <div class="empty" id="empty" hidden>조건에 맞는 상품이 없어요.</div>
@@ -198,7 +202,8 @@ const MAP_KEY = 'gocheok-map';
 let mine = { items: {}, zones: [], favs: {}, keys: [] };
 let byCode = new Map();     // 할인 상품
 let newByCode = new Map();  // 신상품
-const findItem = code => byCode.get(code) || newByCode.get(code);
+let allByCode = new Map();  // 전체 상품 (🔎 탭을 처음 열 때 불러옴)
+const findItem = code => byCode.get(code) || newByCode.get(code) || allByCode.get(code);
 const natural = (a, b) => a.localeCompare(b, 'ko', { numeric: true });
 const locOf = code => (mine.items[code] && mine.items[code].loc) || '';
 function loadMine() {
@@ -528,22 +533,78 @@ function fillCats(source) {
   $('#cat').value = state.cat;
 }
 
+// ── 🔎 전체 상품 (catalog.json, 약 8천 개라 이 탭을 처음 열 때만 불러옴) ──
+let catalog = null, catalogLoading = null;
+function loadCatalog() {
+  if (catalog || catalogLoading) return catalogLoading;
+  catalogLoading = fetch('catalog.json', { cache: 'no-cache' }).then(r => r.json()).then(c => {
+    catalog = c.rows.map(([code, name, en, price, cat, flags, img, url]) => ({
+      code, name, en, price, cat, offline: !!(flags & 1), onlineOnly: !!(flags & 2), img: img ? c.base + img : '', url: c.base + url,
+    }));
+    allByCode = new Map(catalog.map(it => [it.code, it]));
+    catalogLoading = null;
+    render();
+  }).catch(() => { catalogLoading = null; $('#count').textContent = '전체 상품을 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요.'; });
+  return catalogLoading;
+}
+// 띄어 쓴 단어가 모두 들어 있으면 일치. 이름 앞쪽에서 일치할수록, 할인 중이면 위로.
+function filteredAll() {
+  const words = state.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const list = catalog.filter(it => (state.cat === '전체' || it.cat === state.cat) &&
+    (!words.length || words.every(w => `${it.name} ${it.en}`.toLowerCase().includes(w))));
+  const pos = it => { const i = it.name.toLowerCase().indexOf(words[0] || ''); return i < 0 ? 999 : i; };
+  return list.sort((a, b) => (!!byCode.get(b.code) - !!byCode.get(a.code)) || (words.length ? pos(a) - pos(b) : 0) || natural(a.name, b.name));
+}
+function allCard(it) {
+  const sale = byCode.get(it.code);
+  const fresh = newByCode.get(it.code);
+  const badges = [];
+  if (sale) badges.push(`<span class="badge b-end">할인 중 ~${md(sale.end)}</span>`);
+  if (fresh) badges.push('<span class="badge b-new">신상품</span>');
+  if (it.onlineOnly) badges.push('<span class="badge b-online">온라인 전용 · 매장에 없을 수 있음</span>');
+  else if (it.offline) badges.push('<span class="badge b-store">온라인 구매 불가</span>');
+  const loc = locOf(it.code), fav = isFav(it.code);
+  const price = sale
+    ? `<div class="price"><span class="now">${won(sale.price)}</span><span class="was">${won(sale.base)}</span></div><div class="off">-${won(sale.off)} (${sale.pct}%)</div>`
+    : `<div class="price"><span class="now">${it.price ? won(it.price) : '가격 정보 없음'}</span></div>`;
+  return `<li class="item"><a href="${esc(it.url)}" target="_blank" rel="noopener">
+    <img class="thumb" src="${esc(it.img)}" alt="" loading="lazy" decoding="async">
+    <div class="info">
+      <div class="name">${esc(it.name)}</div>
+      ${price}
+      <div class="meta">${badges.join('')}<span>${esc(it.cat)}</span></div>
+    </div></a>
+    <div class="locrow"><button class="fav${fav ? ' on' : ''}" data-fav="${esc(it.code)}" aria-pressed="${fav}">${fav ? '★' : '☆'} 즐겨찾기</button><button class="loc${loc ? ' set' : ''}" data-code="${esc(it.code)}">📍 ${loc ? esc(loc) : '위치 메모'}</button></div></li>`;
+}
+$('#allhint').addEventListener('click', () => $('#alltab').click());
+
 function render() {
   if (!data) return;
-  const isMap = state.tab === 'map', isFavTab = state.tab === 'fav', isNew = state.tab === 'newp';
+  const isMap = state.tab === 'map', isFavTab = state.tab === 'fav', isNew = state.tab === 'newp', isAll = state.tab === 'all';
   for (const s of ['#filters', '#count', '#list']) $(s).hidden = isMap;
-  $('#sort').hidden = isNew;
+  $('#sort').hidden = isNew || isAll;
   $('#map').hidden = !isMap;
   $('#favtop').hidden = $('#favrest').hidden = !isFavTab;
+  const q = state.q.trim();
+  $('#allhint').hidden = !q || isAll || isMap;
+  $('#allhint').textContent = `🔎 전체 상품에서 ‘${q}’ 찾기 →`;
   if (isMap) { $('#more').hidden = $('#empty').hidden = true; renderMap(); return; }
+  if (isAll && !catalog) {
+    loadCatalog();
+    $('#count').textContent = '전체 상품을 불러오는 중…';
+    $('#list').innerHTML = ''; $('#more').hidden = $('#empty').hidden = true;
+    return;
+  }
   if (isFavTab) { renderFavTop(); renderFavRest(); }
-  fillCats(isNew ? data.news : data.items);
-  $('#empty').textContent = isFavTab ? '즐겨찾기한 상품 중 지금 할인 중인 게 없어요.' : isNew ? '조건에 맞는 신상품이 없어요.' : '조건에 맞는 상품이 없어요.';
-  const list = isNew ? filteredNew() : filtered();
+  fillCats(isNew ? data.news : isAll ? catalog : data.items);
+  $('#empty').textContent = isFavTab ? '즐겨찾기한 상품 중 지금 할인 중인 게 없어요.' : isNew ? '조건에 맞는 신상품이 없어요.'
+    : isAll ? '코스트코 웹사이트에서 찾지 못했어요. 다른 말로 검색해 보세요(예: 휴지 → 화장지).' : '조건에 맞는 상품이 없어요.';
+  const list = isNew ? filteredNew() : isAll ? filteredAll() : filtered();
   $('#count').textContent = isNew
     ? `신상품 ${list.length.toLocaleString()}개 · 코스트코 사이트의 ‘신상품’ 목록 (새로 들어온 날은 이 페이지가 처음 확인한 날)`
+    : isAll ? `${list.length.toLocaleString()}개 상품 · 코스트코 웹사이트 전체 ${catalog.length.toLocaleString()}개 기준 (고척점 재고는 확인되지 않아요)`
     : `${list.length.toLocaleString()}개 상품`;
-  $('#list').innerHTML = list.slice(0, state.shown).map(isNew ? newCard : card).join('');
+  $('#list').innerHTML = list.slice(0, state.shown).map(isNew ? newCard : isAll ? allCard : card).join('');
   $('#more').hidden = list.length <= state.shown;
   $('#more').textContent = `더 보기 (${(list.length - state.shown).toLocaleString()}개 남음)`;
   $('#empty').hidden = list.length > 0;
