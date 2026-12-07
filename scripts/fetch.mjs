@@ -1,4 +1,4 @@
-// 코스트코 코리아 '스페셜 할인' 목록과 고척점 정보를 받아 data.json으로 저장합니다.
+// 코스트코 코리아 사이트의 할인 상품('스페셜 할인' + 전체 상품 중 할인 중인 것)과 고척점 정보를 받아 data.json으로 저장합니다.
 // 실행: node scripts/fetch.mjs   (Node.js 20 이상, 의존성 없음)
 import { writeFile } from 'node:fs/promises';
 
@@ -51,15 +51,30 @@ async function getJson(url, tries = 3) {
 
 // UTC ISO → 한국 날짜 'YYYY-MM-DD'
 const kstDate = iso => iso ? new Date(new Date(iso).getTime() + 9 * 3600e3).toISOString().slice(0, 10) : null;
+const TODAY = kstDate(new Date().toISOString());
 
-async function fetchProducts() {
-  const all = [];
-  for (let page = 0, total = 1; page < total; page++) {
-    const d = await getJson(`${API}/products/search?category=SpecialPriceOffers&pageSize=100&currentPage=${page}&lang=ko&curr=KRW&fields=FULL`);
-    total = d.pagination?.totalPages ?? 0;
-    all.push(...(d.products || []));
+// 검색 결과를 모든 페이지에 걸쳐 받기 (첫 페이지로 전체 페이지 수를 알고 나머지는 4개씩 병렬로)
+async function fetchAllPages(params) {
+  const url = page => `${API}/products/search?${params}&pageSize=100&currentPage=${page}&lang=ko&curr=KRW&fields=FULL`;
+  const first = await getJson(url(0));
+  const total = first.pagination?.totalPages ?? 0;
+  const all = [...(first.products || [])];
+  for (let page = 1; page < total; page += 4) {
+    const batch = await Promise.all([0, 1, 2, 3].filter(i => page + i < total).map(i => getJson(url(page + i))));
+    for (const d of batch) all.push(...(d.products || []));
   }
   return all;
+}
+
+// '스페셜 할인' 목록만으로는 빠지는 할인이 많아서(2026-12 확인: 약 480개, 대부분 온라인 구매 불가 상품)
+// 사이트 전체 상품도 훑어서 할인 중인 것을 함께 모은다.
+async function fetchProducts() {
+  const [special, catalog] = await Promise.all([
+    fetchAllPages('category=SpecialPriceOffers'),
+    fetchAllPages('query='),
+  ]);
+  console.log(`스페셜 할인 ${special.length}개, 전체 상품 ${catalog.length}개 확인`);
+  return [...special, ...catalog];
 }
 
 function toItem(p) {
@@ -68,7 +83,9 @@ function toItem(p) {
   const base = p.basePrice?.value ?? null;
   const price = p.price?.value ?? null;
   const off = p.couponDiscount?.discountValue ?? p.discountPrice?.value ?? (base && price ? base - price : null);
-  if (onlineOnly || !price || !off || isBulkBusiness(p)) return null;
+  if (onlineOnly || !price || !off || off <= 0 || isBulkBusiness(p)) return null;
+  const end = kstDate(p.couponDiscount?.discountEndDate || p.discountEndDate);
+  if (end && end < TODAY) return null;
   const img = (p.images || []).find(i => i.format === 'product') || (p.images || [])[0];
   const top = (p.url || '').split('/').find(seg => CATS[seg]) || '';
   return {
@@ -80,8 +97,9 @@ function toItem(p) {
     off,
     pct: Math.round((off / (base ?? price + off)) * 100),
     start: kstDate(p.couponDiscount?.discountStartDate || p.discountStartDate),
-    end: kstDate(p.couponDiscount?.discountEndDate || p.discountEndDate),
+    end,
     cat: CATS[top] || '기타',
+    offline: p.purchasable === false,  // 온라인으로는 살 수 없는 상품
     img: img ? BASE + img.url : '',
     url: BASE + p.url,
     rating: p.numberOfReviews ? { avg: p.averageRating, n: p.numberOfReviews } : null,
@@ -111,4 +129,4 @@ if (items.length < 20) throw new Error(`상품이 ${items.length}개뿐이라 �
 
 const out = { updated: new Date().toISOString(), store, total: products.length, items };
 await writeFile(new URL('../data.json', import.meta.url), JSON.stringify(out));
-console.log(`전체 ${products.length}개 중 온라인 전용 제외 ${items.length}개 저장`);
+console.log(`할인 상품 ${items.length}개 저장 (온라인 구매 불가 ${items.filter(i => i.offline).length}개 포함, 온라인 전용·종료된 할인 제외)`);

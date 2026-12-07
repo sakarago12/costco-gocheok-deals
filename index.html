@@ -105,6 +105,7 @@
   .b-new { background: var(--new-soft); color: var(--new); }
   .b-end { background: var(--warn-soft); color: var(--warn); }
   .b-soon { background: var(--accent-soft); color: var(--accent); }
+  .b-store { background: var(--line); color: var(--text); }
   .empty { text-align: center; color: var(--sub); padding: 40px 0; }
   .more { display: block; width: 100%; margin-top: 12px; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
   footer { color: var(--sub); font-size: 12px; margin-top: 24px; }
@@ -120,7 +121,7 @@
 
   <section class="store" id="store" hidden></section>
 
-  <div class="note">코스트코 공식 사이트의 할인 목록에서 온라인 전용 상품을 뺀 목록이에요. 고척점 재고나 가격은 다를 수 있어요.</div>
+  <div class="note">코스트코 웹사이트에 올라온 할인 상품이에요(온라인 전용 제외). 정육·수산·베이커리 코너처럼 웹사이트에 없는 매장 할인은 여기 나오지 않고, 고척점 재고나 가격은 다를 수 있어요.</div>
 
   <div class="bar">
     <div class="search">
@@ -171,7 +172,7 @@
   </dialog>
 
   <footer>
-    데이터: 코스트코 코리아 웹사이트의 ‘스페셜 할인’ 목록을 매일 자동으로 받아 정리합니다. 상품을 누르면 코스트코 상품 페이지로 이동해요. ⭐ 즐겨찾기와 📍 위치 메모는 이 기기의 브라우저에만 저장돼요.
+    데이터: 코스트코 코리아 웹사이트의 ‘스페셜 할인’ 목록과 전체 상품 중 할인 중인 것을 매일 자동으로 받아 정리합니다. 상품을 누르면 코스트코 상품 페이지로 이동해요. ⭐ 즐겨찾기와 📍 위치 메모는 이 기기의 브라우저에만 저장돼요.
   </footer>
 </div>
 
@@ -471,6 +472,7 @@ function card(it) {
   if (it.start > today) badges.push(`<span class="badge b-soon">${md(it.start)} 시작</span>`);
   else if (it.start >= monday) badges.push('<span class="badge b-new">이번 주 시작</span>');
   if (active && it.end <= addDays(today, 3)) badges.push(`<span class="badge b-end">${it.end === today ? '오늘 종료' : '곧 종료'}</span>`);
+  if (it.offline) badges.push('<span class="badge b-store">온라인 구매 불가</span>');
   const loc = locOf(it.code);
   const fav = isFav(it.code), kw = fav ? '' : kwHit(it);
   if (kw) badges.unshift(`<span class="badge b-soon">⭐ ${esc(kw)}</span>`);
