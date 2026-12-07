@@ -448,8 +448,90 @@ function renderStore(s) {
     <div class="row"><a href="https://map.naver.com/p/search/${encodeURIComponent('코스트코 고척점')}" target="_blank" rel="noopener">${esc(s.address)}</a></div>`;
 }
 
+// ── 검색: 띄어쓰기 무시 + 비슷한 말 ──
+// 같은 그룹의 말은 서로 바꿔 찾는다 (예: 휴지 ↔ 화장지). 코스트코 상품명에 실제로 쓰이는 말 위주.
+const SYN_GROUPS = [
+  ['휴지', '화장지', '두루마리'],
+  ['키친타월', '키친타올', '종이타월', '페이퍼타월'],
+  ['생수', '먹는샘물', '삼다수', '백산수', '아이시스'],
+  ['계란', '달걀', '특란', '대란', '왕란'],
+  ['건전지', '배터리'],
+  ['빨래세제', '세탁세제'],
+  ['섬유유연제', '유연제'],
+  ['린스', '컨디셔너'],
+  ['바디워시', '바디클렌저', '샤워젤'],
+  ['핸드워시', '핸드솝'],
+  ['호일', '포일', '쿠킹호일', '알루미늄호일'],
+  ['지퍼백', '보관백', '위생백'],
+  ['즉석밥', '햇반', '공기밥'],
+  ['만두', '교자'],
+  ['소고기', '쇠고기'],
+  ['돼지고기', '돈육', '한돈'],
+  ['삼겹살', '삼겹'],
+  ['요거트', '요구르트', '요플레'],
+  ['커피믹스', '믹스커피'],
+  ['탄산수', '스파클링'],
+  ['노트북', '랩탑', '맥북'],
+  ['태블릿', '아이패드', '갤럭시탭'],
+  ['tv', '텔레비전', '텔레비젼'],
+  ['에어프라이어', '에어프라이기'],
+  ['전기장판', '전기매트', '온수매트', '전기요', '카본매트'],
+  ['수건', '타월', '타올'],
+  ['강아지', '반려견', '애견'],
+  ['고양이', '반려묘'],
+  ['오메가3', '오메가-3', 'omega'],
+  ['유산균', '프로바이오틱스'],
+  ['엔진오일', '모터오일'],
+  ['기저귀', '하기스', '팸퍼스', '보솜이'],
+  ['과자', '스낵'],
+  ['아이스크림', '젤라또', '하겐다즈'],
+];
+// 한쪽으로만 넓히는 말 (휴지로 찾으면 티슈도, 반대는 아님)
+const SYN_ONEWAY = { '휴지': ['티슈'], '우유': ['밀크'], '생수': ['워터'], '물티슈': ['웻티슈'] };
+// 그대로 찾으면 엉뚱한 게 걸리는 말은 다른 말로 바꿔 찾는다 (티비 → 멀티비타민·티비아가 걸림)
+const SYN_REWRITE = { '티비': 'tv', '텔레비': 'tv' };
+// 이 말 안에 들어 있을 때는 일치로 치지 않음 → 목록 맨 뒤로 (휴지 → 휴지통)
+const SYN_STOP = { '휴지': ['휴지통'], '생수': ['생수박', '생수병'] };
+const normS = s => String(s).toLowerCase().replace(/\s+/g, '');
+const SYN_INDEX = new Map();
+for (const g of SYN_GROUPS) for (const w of g) SYN_INDEX.set(normS(w), g.map(normS));
+// 순서가 곧 우선순위: 입력한 말 → 같은 그룹의 말 → 한쪽으로만 넓힌 말
+const expandWord = w => {
+  const n = normS(w);
+  return [...new Set([n, ...(SYN_INDEX.get(n) || []), ...(SYN_ONEWAY[n] || []).map(normS)])];
+};
+const tierOf = (w, x) => x === normS(w) ? 0 : (SYN_INDEX.get(normS(w)) || []).includes(x) ? 1 : 2;
+// 검색어 → { test(text), pos(name), extra: 함께 찾은 말 }
+function makeMatcher(q) {
+  const words = q.trim().split(/\s+/).filter(Boolean).map(w => SYN_REWRITE[normS(w)] || w);
+  if (!words.length) return null;
+  const alts = words.map(expandWord);
+  const whole = words.length > 1 ? expandWord(words.join('')) : null;  // '키친 타올' → '키친타올' 그룹
+  const test = text => {
+    const h = normS(text);
+    return alts.every(a => a.some(x => h.includes(x))) || (whole && whole.some(x => h.includes(x)));
+  };
+  // 정렬 점수: 입력한 말 그대로 > 같은 뜻 > 넓힌 말, 같은 등급이면 이름 앞쪽에 나올수록 위
+  const first = words.length > 1 && SYN_INDEX.has(normS(words.join(''))) ? words.join('') : words[0];
+  const firstAlts = expandWord(first);
+  const pos = name => {
+    const n = normS(name);
+    let best = 9999;
+    for (const x of firstAlts) {
+      const nn = (SYN_STOP[x] || []).reduce((s, stop) => s.split(normS(stop)).join('·'), n);
+      const i = nn.indexOf(x);
+      if (i >= 0) best = Math.min(best, tierOf(first, x) * 1000 + i);
+    }
+    return best === 9999 ? 3000 : best;
+  };
+  const extra = whole && SYN_INDEX.has(normS(words.join('')))
+    ? whole.slice(1)
+    : [...new Set(alts.flatMap((a, i) => a.filter(x => x !== normS(words[i]))))];
+  return { test, pos, extra };
+}
+
 function filtered() {
-  const q = state.q.trim().toLowerCase();
+  const m = makeMatcher(state.q);
   const end3 = addDays(today, 3);
   let list = data.items.filter(it => {
     const active = it.start <= today && today <= it.end;
@@ -459,7 +541,7 @@ function filtered() {
     if (state.tab === 'soon' && !(it.start > today)) return false;
     if (state.tab === 'fav' && !(it.end >= today && inFavs(it))) return false;
     if (state.cat !== '전체' && it.cat !== state.cat) return false;
-    if (q && !(`${it.name} ${it.en} ${locOf(it.code)}`.toLowerCase().includes(q))) return false;
+    if (m && !m.test(`${it.name} ${it.en} ${locOf(it.code)}`)) return false;
     return true;
   });
   const by = {
@@ -497,8 +579,8 @@ function card(it) {
 // 기록을 시작한 날(newsSince) 뒤에 처음 보였고, 7일이 안 된 상품만 '새로 들어옴'
 const isFresh = it => it.firstSeen > (data.newsSince || '') && it.firstSeen >= addDays(today, -6);
 function filteredNew() {
-  const q = state.q.trim().toLowerCase();
-  return data.news.filter(it => (state.cat === '전체' || it.cat === state.cat) && (!q || `${it.name} ${it.en}`.toLowerCase().includes(q)))
+  const m = makeMatcher(state.q);
+  return data.news.filter(it => (state.cat === '전체' || it.cat === state.cat) && (!m || m.test(`${it.name} ${it.en}`)))
     .sort((a, b) => b.firstSeen.localeCompare(a.firstSeen) || natural(a.name, b.name));
 }
 function newCard(it) {
@@ -549,11 +631,11 @@ function loadCatalog() {
 }
 // 띄어 쓴 단어가 모두 들어 있으면 일치. 이름 앞쪽에서 일치할수록, 할인 중이면 위로.
 function filteredAll() {
-  const words = state.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const list = catalog.filter(it => (state.cat === '전체' || it.cat === state.cat) &&
-    (!words.length || words.every(w => `${it.name} ${it.en}`.toLowerCase().includes(w))));
-  const pos = it => { const i = it.name.toLowerCase().indexOf(words[0] || ''); return i < 0 ? 999 : i; };
-  return list.sort((a, b) => (!!byCode.get(b.code) - !!byCode.get(a.code)) || (words.length ? pos(a) - pos(b) : 0) || natural(a.name, b.name));
+  const m = makeMatcher(state.q);
+  const list = catalog.filter(it => (state.cat === '전체' || it.cat === state.cat) && (!m || m.test(`${it.name} ${it.en}`)));
+  // 검색어가 있으면 '입력한 말 > 같은 뜻 > 넓힌 말' 등급이 먼저, 그 안에서 할인 중인 것, 이름 앞쪽 일치 순
+  const tier = it => m ? Math.floor(m.pos(it.name) / 1000) : 0;
+  return list.sort((a, b) => (tier(a) - tier(b)) || (!!byCode.get(b.code) - !!byCode.get(a.code)) || (m ? m.pos(a.name) - m.pos(b.name) : 0) || natural(a.name, b.name));
 }
 function allCard(it) {
   const sale = byCode.get(it.code);
@@ -598,12 +680,14 @@ function render() {
   if (isFavTab) { renderFavTop(); renderFavRest(); }
   fillCats(isNew ? data.news : isAll ? catalog : data.items);
   $('#empty').textContent = isFavTab ? '즐겨찾기한 상품 중 지금 할인 중인 게 없어요.' : isNew ? '조건에 맞는 신상품이 없어요.'
-    : isAll ? '코스트코 웹사이트에서 찾지 못했어요. 다른 말로 검색해 보세요(예: 휴지 → 화장지).' : '조건에 맞는 상품이 없어요.';
+    : isAll ? '코스트코 웹사이트에서 찾지 못했어요. 다른 말이나 브랜드 이름으로 검색해 보세요.' : '조건에 맞는 상품이 없어요.';
   const list = isNew ? filteredNew() : isAll ? filteredAll() : filtered();
   $('#count').textContent = isNew
     ? `신상품 ${list.length.toLocaleString()}개 · 코스트코 사이트의 ‘신상품’ 목록 (새로 들어온 날은 이 페이지가 처음 확인한 날)`
     : isAll ? `${list.length.toLocaleString()}개 상품 · 코스트코 웹사이트 전체 ${catalog.length.toLocaleString()}개 기준 (고척점 재고는 확인되지 않아요)`
     : `${list.length.toLocaleString()}개 상품`;
+  const mm = makeMatcher(state.q);
+  if (mm && mm.extra.length) $('#count').textContent += ` · ‘${state.q.trim()}’ 검색에 ${mm.extra.slice(0, 6).join('·')}${mm.extra.length > 6 ? ' 등' : ''}도 포함`;
   $('#list').innerHTML = list.slice(0, state.shown).map(isNew ? newCard : isAll ? allCard : card).join('');
   $('#more').hidden = list.length <= state.shown;
   $('#more').textContent = `더 보기 (${(list.length - state.shown).toLocaleString()}개 남음)`;
